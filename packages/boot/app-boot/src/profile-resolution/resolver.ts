@@ -692,11 +692,9 @@ function throwWithoutCjsAnchor(error: unknown, anchor: string): never {
     const replacement = remaining.length === 0
       ? ''
       : `\nRequire stack:\n${remaining.map(path => `- ${path}`).join('\n')}`
-    error.message = originalMessage.replace(originalBlock, replacement)
+    const message = originalMessage.replace(originalBlock, replacement)
     resolved.requireStack = remaining
-    const stack = error.stack
-    /* v8 ignore next -- Node's resolver errors always carry a stack */
-    if (stack !== undefined) error.stack = stack.replace(originalMessage, error.message)
+    replaceErrorMessage(error, message)
   }
   throw error
 }

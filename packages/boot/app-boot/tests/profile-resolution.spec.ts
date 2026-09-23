@@ -652,6 +652,93 @@ describe('runtime resolution', { concurrent: false }, () => {
     })
   })
 
+  it('reports the routed ESM failure unchanged when the native error carries a read-only stack', async () => {
+    const f = fixture()
+    const resolution = await resolutionOf(f)
+    const addon = createRequire(import.meta.url)('node-addon-require-builtin') as {
+      requireBuiltin(id: string): unknown
+    }
+    const internal = (addon.requireBuiltin('internal/modules/esm/loader') as {
+      getOrInitializeCascadedLoader(): {
+        resolveSync: (...args: unknown[]) => unknown
+      }
+    }).getOrInitializeCascadedLoader()
+    const pristine = internal.resolveSync
+    // Node's error_serdes reconstructs resolver errors returned across async loader hooks
+    // (module.register worker threads, as launched under tsx) with a read-only own stack.
+    const routedParent = pathToFileURL(realpathSync.native(f.installAnchor)).href
+    const reconstructed = new Error(
+      `Package subpath './missing' is not defined by "exports" in ${join(f.installed, 'package.json')} imported from ${routedParent}`,
+    )
+    ;(reconstructed as NodeJS.ErrnoException).code = 'ERR_PACKAGE_PATH_NOT_EXPORTED'
+    Object.defineProperty(reconstructed, 'stack', {
+      value: `Error: ${reconstructed.message}\n    at node:internal/modules/esm/loader`,
+      configurable: true,
+    })
+    // Only the fixture package fails; unrelated resolutions (v1 passes the specifier
+    // first, v2 second) keep the native resolver.
+    internal.resolveSync = (...args: unknown[]) => {
+      const second = args[1]
+      const specifier = typeof args[0] === 'string' && args[0].startsWith('@deepseek-ai/dsh-core')
+        ? args[0]
+        : typeof second === 'object' && second !== null
+          && typeof (second as { specifier?: unknown }).specifier === 'string'
+          && ((second as { specifier: string }).specifier).startsWith('@deepseek-ai/dsh-core')
+          ? (second as { specifier: string }).specifier
+          : undefined
+      if (specifier !== undefined) throw reconstructed
+      return Reflect.apply(pristine, internal, args)
+    }
+    try {
+      const registration = installRuntimeInterception(resolution)
+      registrations.push(registration)
+      const parent = pathToFileURL(join(f.profile.dir, 'entry.mjs')).href
+      const thrown = thrownError(() => resolveFrom('@deepseek-ai/dsh-core/missing', parent))
+      expect(thrown).toBe(reconstructed)
+      expect(thrown.code).toBe('ERR_PACKAGE_PATH_NOT_EXPORTED')
+      expect(thrown.message).toContain(parent)
+    } finally {
+      internal.resolveSync = pristine
+    }
+  })
+
+  it('reports the routed CommonJS failure unchanged when the native error carries a read-only stack', async () => {
+    const f = fixture()
+    const resolution = await resolutionOf(f)
+    const addon = createRequire(import.meta.url)('node-addon-require-builtin') as {
+      requireBuiltin(id: string): unknown
+    }
+    const module = (addon.requireBuiltin('internal/modules/cjs/loader') as {
+      Module: { _resolveFilename: (...args: unknown[]) => unknown }
+    }).Module
+    const pristine = module._resolveFilename
+    const anchor = realpathSync.native(f.installAnchor)
+    const reconstructed = new Error(`Cannot find module '@deepseek-ai/dsh-core'\nRequire stack:\n- ${anchor}`)
+    ;(reconstructed as NodeJS.ErrnoException).code = 'MODULE_NOT_FOUND'
+    ;(reconstructed as NodeJS.ErrnoException & { path?: string }).path = anchor
+    ;(reconstructed as NodeJS.ErrnoException & { requireStack?: string[] }).requireStack = [anchor]
+    Object.defineProperty(reconstructed, 'stack', {
+      value: `Error: ${reconstructed.message}\n    at node:internal/modules/cjs/loader`,
+      configurable: true,
+    })
+    module._resolveFilename = (request: unknown, ...args: unknown[]) => {
+      if (request === '@deepseek-ai/dsh-core') throw reconstructed
+      return Reflect.apply(pristine, module, [request, ...args])
+    }
+    try {
+      const registration = installRuntimeInterception(resolution)
+      registrations.push(registration)
+      const require = createRequire(join(f.profile.dir, 'entry.cjs'))
+      const thrown = thrownError(() => require.resolve('@deepseek-ai/dsh-core'))
+      expect(thrown).toBe(reconstructed)
+      expect(thrown.code).toBe('MODULE_NOT_FOUND')
+      expect(thrown.message).toBe("Cannot find module '@deepseek-ai/dsh-core'")
+      expect(thrown.requireStack).toEqual([])
+    } finally {
+      module._resolveFilename = pristine
+    }
+  })
+
   it('leaves relative package imports targets and their diagnostics to Node', async () => {
     const f = fixture()
     file(join(f.profile.dir, 'package.json'), JSON.stringify({
