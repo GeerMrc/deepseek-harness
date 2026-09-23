@@ -108,6 +108,32 @@ describe('profile package metadata service', () => {
     expect(() => { require.resolve('metadata-lib') }).toThrow(/Cannot find module/u)
   })
 
+  it('falls back to package display fields for a package without locale exports through the installed resolution', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'dsh-unlocalized-package-service-'))
+    roots.push(root)
+    const profilesDir = join(root, 'profiles')
+    const profileDir = join(profilesDir, 'test')
+    const packageDir = join(root, 'first')
+    file(join(packageDir, 'package.json'), JSON.stringify({
+      name: 'metadata-lib',
+      version: '1.0.0',
+      type: 'module',
+      description: 'Package introduction',
+      exports: { '.': './index.js', './package.json': './package.json' },
+    }))
+    file(join(profileDir, 'entry.mjs'), '')
+    const parentURL = pathToFileURL(join(profileDir, 'entry.mjs')).href
+    const ctx = new Context()
+    contexts.push(ctx)
+    ctx.baseUrl = pathToFileURL(profileDir).href + '/'
+    await ctx.plugin(PluginPackages, {
+      resolution: resolution(profilesDir, profileDir, packageDir, join(packageDir, 'package.json'), '1.0.0'),
+    })
+    expect(ctx.pluginPackages.metaOf('metadata-lib', parentURL)).toEqual({
+      title: 'metadata-lib', description: 'Package introduction',
+    })
+  })
+
   it('uses native package lookup without a registration and caches parsed metadata', async () => {
     const root = mkdtempSync(join(tmpdir(), 'dsh-native-package-service-'))
     roots.push(root)

@@ -652,6 +652,26 @@ function internalModules(): InternalModules {
   }
 }
 
+/**
+ * Align a resolver failure's stack with its rewritten message.
+ * Stacks reconstructed by Node's error_serdes after crossing async loader hooks
+ * (`module.register` worker threads) are read-only own properties; they stay
+ * untouched because the rewritten message already carries the diagnostic.
+ * @param error - resolver failure whose message was just rewritten.
+ * @param originalMessage - message before the rewrite.
+ * @param message - message after the rewrite.
+ */
+function alignStackWithMessage(error: Error, originalMessage: string, message: string): void {
+  const stack = error.stack
+  /* v8 ignore next -- Node's resolver errors always carry a stack */
+  if (stack === undefined) return
+  try {
+    error.stack = stack.replace(originalMessage, message)
+  } catch {
+    /* Only the stack assignment on a reconstructed read-only stack reaches this. */
+  }
+}
+
 function throwWithImporter(error: unknown, routedParent: string, parent: string): never {
   const code = (error as NodeJS.ErrnoException).code
   if (error instanceof Error && (code === 'ERR_MODULE_NOT_FOUND' || code === 'ERR_PACKAGE_PATH_NOT_EXPORTED')) {
@@ -659,10 +679,8 @@ function throwWithImporter(error: unknown, routedParent: string, parent: string)
     const parentPath = fileURLToPath(parent)
     const originalMessage = error.message
     const message = originalMessage.replaceAll(routedParent, parent).replaceAll(routedPath, parentPath)
-    const stack = error.stack
     error.message = message
-    /* v8 ignore next -- Node's resolver errors always carry a stack */
-    if (stack !== undefined) error.stack = stack.replace(originalMessage, message)
+    alignStackWithMessage(error, originalMessage, message)
   }
   throw error
 }
@@ -681,11 +699,10 @@ function throwWithoutCjsAnchor(error: unknown, anchor: string): never {
     const replacement = remaining.length === 0
       ? ''
       : `\nRequire stack:\n${remaining.map(path => `- ${path}`).join('\n')}`
-    error.message = originalMessage.replace(originalBlock, replacement)
+    const message = originalMessage.replace(originalBlock, replacement)
+    error.message = message
     resolved.requireStack = remaining
-    const stack = error.stack
-    /* v8 ignore next -- Node's resolver errors always carry a stack */
-    if (stack !== undefined) error.stack = stack.replace(originalMessage, error.message)
+    alignStackWithMessage(error, originalMessage, message)
   }
   throw error
 }
